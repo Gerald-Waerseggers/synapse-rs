@@ -1,0 +1,57 @@
+[package]
+name = "synapse-rs"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+description = "Sets up and drives Razer mice and headsets: buttons, macros, sensitivity, surround sound, equalizer and microphone, without Synapse"
+default-run = "synapse-rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+toml = "1"
+# For the interfaces of the THX service, which Windows does not describe.
+windows-core = "0.62"
+# Only the settings window uses this one, so it is not in the program that runs all the time.
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "system_fonts", "clipboard", "accesskit"] }
+
+[dependencies.windows]
+version = "0.62"
+features = [
+    "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Devices_HumanInterfaceDevice",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Console",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Environment",
+    "Win32_System_IO",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Power",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Controls_Dialogs",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_UI_WindowsAndMessaging",
+]
+
+[build-dependencies]
+embed-resource = "3"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"
