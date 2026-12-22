@@ -16,7 +16,8 @@ use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{HSTRING, PCWSTR, w};
 
 use crate::action::{Action, Click, Play, Shortcut, Sound, Switch};
-use crate::audio::Volume;
+use crate::audio::{self, Volume};
+use crate::combo;
 use crate::crew::Event;
 use crate::devices::{HEADSETS, MouseModel};
 use crate::input;
@@ -24,7 +25,7 @@ use crate::keys::{Key, Keys};
 use crate::log;
 use crate::macros::{Computer, Playing, parts};
 use crate::mouse::button_of;
-use crate::settings::{Settings, Surround, current, neighbour};
+use crate::settings::{Headset, HeadsetProfile, Settings, Surround, current, neighbour};
 
 /// The first number of those that no media key has. USB leaves 110 to 14F free.
 const FIRST: u16 = 0x110;
@@ -267,13 +268,28 @@ impl Host {
             Sound::MicrophoneUp => microphone(&|volume| volume.set_level(volume.level()? + VOLUME_STEP)),
             Sound::MicrophoneDown => microphone(&|volume| volume.set_level(volume.level()? - VOLUME_STEP)),
             Sound::Surround | Sound::NextMode | Sound::Sidetone => self.change(|settings| {
-                for model in HEADSETS.iter().filter(|model| model.is_connected()) {
-                    let Some(headset) = settings.headsets.get_mut(model.id) else { continue };
-                    let index = current(&headset.profiles, &headset.profile, &self.program);
-                    let Some(profile) = headset.profiles.get_mut(index) else { continue };
+                let found = audio::others();
+                let is_there = |id: &str, headset: &Headset| match &headset.parts {
+                    Some(parts) => !combo::endpoints(parts, &found).is_empty(),
+                    None => HEADSETS.iter().any(|model| model.id == id && model.is_connected()),
+                };
+                let headsets = settings.headsets.iter_mut().filter(|(id, headset)| is_there(id, headset));
+                let mut profiles: Vec<&mut HeadsetProfile> = headsets
+                    .filter_map(|(_, headset)| {
+                        let index = current(&headset.profiles, &headset.profile, &self.program);
+                        headset.profiles.get_mut(index)
+                    })
+                    .collect();
+                // Afterwards all are the same, also when only some of them were on before.
+                let is_on = |profile: &HeadsetProfile| match sound {
+                    Sound::Surround => profile.surround.on,
+                    _ => profile.sidetone.on,
+                };
+                let on = !profiles.iter().all(|profile| is_on(profile));
+                for profile in &mut profiles {
                     match sound {
-                        Sound::Surround => profile.surround.on = !profile.surround.on,
-                        Sound::Sidetone => profile.sidetone.on = !profile.sidetone.on,
+                        Sound::Surround => profile.surround.on = on,
+                        Sound::Sidetone => profile.sidetone.on = on,
                         _ => profile.surround.mode = Surround::next_mode(&profile.surround.mode).into(),
                     }
                 }

@@ -6,7 +6,7 @@ use eframe::egui::{
 };
 use synapse_rs::foreground;
 use synapse_rs::keys::Keys;
-use synapse_rs::settings::{Level, Profile, current};
+use synapse_rs::settings::{Level, Part, Profile, current};
 
 use crate::record::KeyCatcher;
 
@@ -100,6 +100,22 @@ pub fn names(ui: &mut Ui, name: &str, all: &[String], value: &mut String) {
         }
     });
     list.response.accessible_name(name);
+}
+
+/// The same for outputs or microphones. There need not be one.
+pub fn sound_parts(ui: &mut Ui, name: &str, all: &[&Part], value: &mut Option<Part>) {
+    let text = value.as_ref().map_or_else(|| "None".to_owned(), |part| part.name.clone());
+    let list = egui::ComboBox::from_id_salt(name).width(218.0).height(420.0).truncate().selected_text(&text);
+    let list = list.show_ui(ui, |ui| {
+        ui.selectable_value(value, None, "None");
+        for part in all {
+            let is_chosen = value.as_ref().is_some_and(|value| value.id == part.id);
+            if ui.selectable_label(is_chosen, &part.name).clicked() {
+                *value = Some((*part).clone());
+            }
+        }
+    });
+    list.response.accessible_name(name).on_hover_text(text);
 }
 
 /// A name and a list to choose from.
@@ -231,13 +247,14 @@ pub struct ProfileRow {
 }
 
 impl ProfileRow {
-    /// Shows the profiles and lets people choose, add, rename and delete them. When one gets another name, both names
-    /// come back.
+    /// Shows the profiles and lets people choose, add, rename and delete them. New ones are like the usual one. When one
+    /// gets another name, both names come back.
     pub fn show<P: Profile>(
         &mut self,
         ui: &mut Ui,
         profiles: &mut Vec<P>,
         chosen: &mut String,
+        usual: &P,
     ) -> Option<(String, String)> {
         let mut index = current(profiles, chosen, "");
         let mut renamed = None;
@@ -255,7 +272,7 @@ impl ProfileRow {
                     }
                 });
                 list.response.accessible_name("Profile");
-                self.menu(ui, profiles, &mut index);
+                self.menu(ui, profiles, &mut index, usual);
             }
             ui.add_space(12.0);
             self.links(ui, profiles, index);
@@ -281,7 +298,7 @@ impl ProfileRow {
         Some((old, new))
     }
 
-    fn menu<P: Profile>(&mut self, ui: &mut Ui, profiles: &mut Vec<P>, index: &mut usize) {
+    fn menu<P: Profile>(&mut self, ui: &mut Ui, profiles: &mut Vec<P>, index: &mut usize, usual: &P) {
         /// Adds a profile with a name like this one, and returns its number.
         fn add<P: Profile>(profiles: &mut Vec<P>, mut profile: P, name: &str) -> usize {
             *profile.name() = free_name(name, |name| profiles.iter().any(|other| other.is_called(name)));
@@ -291,7 +308,7 @@ impl ProfileRow {
         }
         ui.menu_button("Change", |ui| {
             if ui.button("New profile").clicked() {
-                *index = add(profiles, P::default(), "Profile");
+                *index = add(profiles, usual.clone(), "Profile");
                 self.name = Some(profiles[*index].name().clone());
             } else if ui.button("Copy this profile").clicked() {
                 let mut copy = profiles[*index].clone();

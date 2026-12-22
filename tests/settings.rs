@@ -7,8 +7,8 @@ use synapse_rs::devices::MICE;
 use synapse_rs::keys::{Key, Keys};
 use synapse_rs::macros::Macro;
 use synapse_rs::settings::{
-    Headset, HeadsetProfile, Level, Lift, Mouse, MouseProfile, Settings, SoundEqualizer, Source, Trial, VoiceEqualizer,
-    current, neighbour,
+    Headset, HeadsetProfile, Level, Lift, Mouse, MouseProfile, Part, Parts, Settings, SoundEqualizer, Source, Trial,
+    VoiceEqualizer, current, neighbour,
 };
 
 /// A new, empty folder.
@@ -64,9 +64,10 @@ fn full() -> Settings {
     profile.surround.programs.insert("vlc.exe".into(), "Cinema Mode".into());
     (profile.sound.equalizer, profile.sound.bands) = (SoundEqualizer::Custom, [1, 2, 3, 4, 5, 6, -7, -8, -9, 12]);
     (profile.microphone.equalizer, profile.microphone.gate) = (VoiceEqualizer::Broadcast, true);
-    settings
-        .headsets
-        .insert("kraken-tournament-edition".into(), Headset { profile: "Default".into(), profiles: vec![profile] });
+    settings.headsets.insert(
+        "kraken-tournament-edition".into(),
+        Headset { profile: "Default".into(), parts: None, profiles: vec![profile] },
+    );
     let steps = ["press Ctrl", "wait 20", "release Ctrl", "type a = \"b\""].map(|step| step.parse().unwrap());
     settings.macros.push(Macro { name: "Combo".into(), steps: steps.into() });
     settings
@@ -212,4 +213,27 @@ fn the_program_follows_the_files() {
     drop(trial);
     assert_eq!(source.changed(), Some(Ok(second)));
     assert!(!source.is_trying());
+}
+
+#[test]
+fn an_output_and_a_microphone_can_be_a_headset() {
+    let part = |id: &str| Part { name: "Headset (X)".into(), id: id.into(), device: r"USB\VID_1&PID_2&MI_00".into() };
+    let parts = Parts { name: "My \"X\"".into(), output: Some(part("a")), microphone: None };
+    let headset = Headset::of(parts);
+    // It sounds as before until somebody changes something, also in a new profile.
+    for profile in [&headset.profiles[0], &headset.usual_profile()] {
+        assert!(!profile.surround.on && !profile.sidetone.on);
+        assert!(profile.sound.is_plain() && profile.microphone.is_plain());
+    }
+    assert!(!HeadsetProfile::default().sound.is_plain());
+
+    let settings = Settings { headsets: BTreeMap::from([("x".into(), headset)]), ..Default::default() };
+    assert_eq!(Settings::from_toml(&settings.to_toml()).unwrap(), settings);
+    // Without a profile it gets one that changes nothing.
+    let short = "[headsets.x]\nprofiles = []\n[headsets.x.parts]\nname = \"X\"\n";
+    let settings = Settings::from_toml(short).unwrap();
+    assert!(settings.headsets["x"].profiles[0].sound.is_plain());
+    // The models that the program knows find their parts by themselves.
+    let wrong = short.replace("headsets.x", "headsets.kraken-tournament-edition");
+    assert!(Settings::from_toml(&wrong).unwrap_err().contains("kraken-tournament-edition"));
 }

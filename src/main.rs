@@ -1,4 +1,4 @@
-//! Looks after the Razer devices until it is told to stop. See README.md.
+//! Looks after the Razer devices and other headsets until it is told to stop. See README.md.
 
 // It has no window, and a terminal that starts it does not wait for it.
 #![windows_subsystem = "windows"]
@@ -14,13 +14,27 @@ use synapse_rs::host::Host;
 use synapse_rs::lifecycle::{self, Running};
 use synapse_rs::settings::{self, Settings, Source};
 use synapse_rs::status::Board;
-use synapse_rs::{headset, log, mouse, synapse};
+use synapse_rs::{combo, effects, headset, log, mouse, synapse};
 use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
 
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+    // Another copy of this program asked an administrator for these, and may go on running.
+    let answer = match arguments.as_slice() {
+        [effects::INSTALL, devices @ ..] => Some(effects::answer(|| effects::install(devices))),
+        [effects::REMOVE] => Some(effects::answer(effects::remove)),
+        _ => None,
+    };
+    match answer {
+        Some(Ok(())) => return ExitCode::SUCCESS,
+        Some(Err(problem)) => {
+            tell(&problem);
+            return ExitCode::FAILURE;
+        }
+        None => {}
+    }
     let problem = match (arguments.as_slice(), Running::find()) {
         ([], None) => return run(settings::default_path()),
         (["--settings", file], None) => return run(Some(file.into())),
@@ -28,7 +42,7 @@ fn main() -> ExitCode {
         (["--stop"], None) => return ExitCode::SUCCESS,
         (["--stop"], Some(running)) if running.stop() => return ExitCode::SUCCESS,
         (["--stop"], Some(_)) => "The running copy did not stop.",
-        _ => "Usage: synapse-rs [--settings FILE | --stop]",
+        _ => "Usage: synapse-rs [--settings FILE | --stop | --install-effects DEVICE... | --remove-effects]",
     };
     tell(problem);
     ExitCode::FAILURE
@@ -77,6 +91,10 @@ fn run(file: Option<PathBuf>) -> ExitCode {
         let keeper = headset::Keeper::new(model, events, board.clone(), settings.clone());
         thread::spawn(move || keeper.run());
     }
+    let (sender, events) = mpsc::channel();
+    crew.add(sender);
+    let keeper = combo::Keeper::new(events, board.clone(), settings.clone());
+    thread::spawn(move || keeper.run());
     drop(host);
     let crew = Arc::new(crew);
     if let Some(source) = source {

@@ -6,6 +6,10 @@ rust-version = "1.98"
 description = "Sets up and drives Razer mice and headsets: buttons, macros, sensitivity, surround sound, equalizer and microphone, without Synapse"
 default-run = "synapse-rs"
 
+[workspace]
+members = ["effects"]
+default-members = [".", "effects"]
+
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 toml = "1"
@@ -17,6 +21,8 @@ eframe = { version = "0.38", default-features = false, features = ["glow", "defa
 [dependencies.windows]
 version = "0.62"
 features = [
+    "Foundation",
+    "Media_Audio",
     "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Devices_HumanInterfaceDevice",
     "Win32_Graphics_Dwm",

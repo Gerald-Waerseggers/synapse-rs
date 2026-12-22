@@ -11,13 +11,17 @@ It knows these two devices so far, and [others can be added](#adding-a-device):
 * Razer Basilisk X HyperSpeed
 * Razer Kraken Tournament Edition, with THX Spatial Audio (7.1)
 
+Besides, any other output and microphone can be used [as a headset](#other-headsets), such as one at a
+USB adapter with a CX31993 and a MAX97220. They get surround sound, an equalizer, effects and your own
+voice too.
+
 How Synapse drives them, and how that was found out, is in [docs/SYNAPSE.md](docs/SYNAPSE.md).
 
 | | This program | Synapse 4.0.896 |
 | --- | --- | --- |
 | Memory | 3 MB of its own, 14 MB with what it shares with others | Not measured. `GameManagerService3`, which belongs to it, takes 97 MB of its own and 168 MB with the rest, also while Synapse is closed |
 | Processor, while nothing happens | nothing | Not measured |
-| On the disk | 9 MB | 1.6 GB, with its settings and logs |
+| On the disk | 10 MB | 1.6 GB, with its settings and logs |
 
 ## Use
 
@@ -28,7 +32,8 @@ cargo build --release
 ```
 
 This builds two programs in `target\release`: `synapse-rs.exe`, which looks after the devices, and
-`synapse-rs-settings.exe`, the settings window.
+`synapse-rs-settings.exe`, the settings window. `synapse_rs_effects.dll` has the effects for other
+headsets.
 
 Quit Synapse with its icon next to the clock first: otherwise both keep changing the same devices.
 Then:
@@ -37,7 +42,7 @@ Then:
 pwsh -File scripts\autostart.ps1
 ```
 
-This copies both programs to `%LOCALAPPDATA%\Programs\synapse-rs` and starts the first one, now and
+This copies them to `%LOCALAPPDATA%\Programs\synapse-rs` and starts the first one, now and
 each time you sign in. It adds **Synapse-rs Settings** to the Start menu, and Synapse does not start
 by itself any more. None of this needs administrator rights. Run it again after rebuilding.
 `-Uninstall` undoes it all, except for your settings. The mouse keeps what is stored in it until
@@ -110,6 +115,26 @@ places of the pointer one by one, and change each step.
 The headset has two outputs, *Game* and *Chat*, and a wheel on its box mixes them. The surround sound
 and the equalizer are for *Game*. That has to be the output that Windows uses.
 
+### Other headsets
+
+On the page *Setup*, choose an output and a microphone and press *Add*. They need not belong to the same
+device, and one of them is enough. The headset gets a page and profiles of its own. At first nothing
+sounds different. If you plug the device in somewhere else, the program finds it again.
+
+| Here | What it does | Who does it |
+| --- | --- | --- |
+| Windows Sonic | Surround sound for games and films with 5.1 or 7.1. Stereo stays as it is | Windows |
+| Hear yourself | Your own voice, about 20 ms later. The microphone is in use all the time then, and the PC does not go to sleep by itself | `synapse-rs.exe` |
+| Equalizer, Bass boost, Normalization, Voice clarity | The same as for a Razer headset | The effects |
+| Voice gate, Noise reduction, Voice clarity, Normalization, equalizer | The same. The noise reduction takes away steady noise, such as that of a fan, but hardly a keyboard | The effects |
+
+**The effects have to be installed once**, with the button *Install the effects* on that page. Windows
+asks an administrator, and all sound stops for a moment. It puts `synapse_rs_effects.dll` into
+`C:\Program Files\synapse-rs` and has Windows use it for this output and this microphone.
+*Remove the effects from Windows* on the page *Setup* undoes that. After you plug the device in somewhere
+else, or after its driver was installed again, press the button once more.
+[docs/EFFECTS.md](docs/EFFECTS.md) tells how that works.
+
 ### The file
 
 The settings are in `%APPDATA%\synapse-rs\settings.toml`. The program follows that file, so you can
@@ -156,12 +181,15 @@ it. `src/main.rs` starts these threads, and `src/headset.rs` is a short example.
 | --- | --- |
 | What a button can do | `src/action.rs`, and `src/host.rs` for what the PC does |
 | What is sent to the mouse, and when | `src/mouse.rs` and `src/razer.rs` |
-| The headset | `src/headset.rs`, `src/dac.rs`, `src/hear.rs` and `src/thx` |
+| The Razer headset | `src/headset.rs`, `src/dac.rs`, `src/hear.rs` and `src/thx` |
+| Other headsets | `src/combo.rs`, `src/sonic.rs`, `src/hear.rs` and `src/effects.rs` |
+| What the effects do to the sound | `effects` |
 | What is taken over from Synapse | `src/synapse.rs` |
 | The settings window | `src/bin/synapse-rs-settings` |
 
-`cargo test` checks the messages, the settings, the macros and the import, with stand-ins for the
-mouse and for THX's service. It never touches the real devices. If the program runs from
+`cargo test --workspace` checks the messages, the settings, the macros, the import and the effects, with
+stand-ins for the mouse, for THX's service and for the part of Windows that uses the effects. It never
+touches the real devices. If the program runs from
 `target\release`, stop it before you build again: Windows does not let a running program be replaced.
 
 **Take care with new messages.** Razer's mice also know messages that write another serial number,

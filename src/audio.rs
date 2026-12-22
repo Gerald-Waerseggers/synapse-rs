@@ -1,4 +1,4 @@
-//! The headset as a sound card of Windows: its outputs, its microphone, and how loud they are.
+//! Headsets and other devices as sound cards of Windows: their outputs, their microphones, and how loud they are.
 
 use windows::Win32::Foundation::PROPERTYKEY;
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
@@ -11,7 +11,8 @@ use windows::Win32::System::Com::{
 use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
 use windows::core::{GUID, HSTRING, Result};
 
-use crate::devices::{HeadsetModel, RAZER};
+use crate::devices::{HEADSETS, HeadsetModel, RAZER};
+use crate::settings::Part;
 
 /// One of the outputs of a headset, or its microphone.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -82,15 +83,65 @@ pub fn describe(product: u16) -> Vec<(String, String, String)> {
     find(|device, _| {
         let properties = unsafe { device.OpenPropertyStore(STGM_READ)? };
         let place = text(&properties, &DEVICE);
-        let is_it = place.to_uppercase().contains(&format!("VID_{RAZER:04X}&PID_{product:04X}"));
-        Ok(is_it.then(|| (text(&properties, &NAME), place, text(&properties, &THX_SETTINGS))))
+        Ok(is_of(&place, product).then(|| (text(&properties, &NAME), place, text(&properties, &THX_SETTINGS))))
     })
+}
+
+/// An output or a microphone of any device.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Found {
+    pub is_microphone: bool,
+    pub part: Part,
+}
+
+/// All that are there now, except for those of the headsets that are known.
+pub fn others() -> Vec<Found> {
+    find(|device, flow| {
+        let properties = unsafe { device.OpenPropertyStore(STGM_READ)? };
+        let place = text(&properties, &DEVICE);
+        let is_known = HEADSETS.iter().any(|model| is_of(&place, model.product));
+        let part = Part { name: without_number(&text(&properties, &NAME)), id: id(device)?, device: hardware(&place) };
+        Ok((!is_known).then_some(Found { is_microphone: flow == eCapture, part }))
+    })
+}
+
+/// What Windows calls an output or a microphone now. When it was plugged in somewhere else, that is not what it was.
+pub fn find_part(part: &Part, is_microphone: bool, found: &[Found]) -> Option<String> {
+    let found = || found.iter().filter(|other| other.is_microphone == is_microphone).map(|other| &other.part);
+    let of_device = || found().filter(|other| !part.device.is_empty() && other.device == part.device);
+    let is_only_one = of_device().count() == 1;
+    let same = found().find(|other| other.id == part.id);
+    let same = same.or_else(|| of_device().find(|other| other.name == part.name));
+    same.or_else(|| of_device().next().filter(|_| is_only_one)).map(|other| other.id.clone())
+}
+
+/// The kind of device, without what tells where it is plugged in: `USB\VID_06CB&PID_1595&MI_00` from
+/// `{1}.USB\VID_06CB&PID_1595&MI_00\9&2C49698F&0&0000`.
+fn hardware(place: &str) -> String {
+    let place = place.split_once("}.").map_or(place, |(_, place)| place);
+    place.rsplit_once('\\').map_or(place, |(device, _)| device).to_uppercase()
+}
+
+/// Windows counts devices of the same kind, as in "Headset (2- CX31993)". The number may be another one tomorrow.
+fn without_number(name: &str) -> String {
+    let short = || {
+        let (before, card) = name.split_once(" (")?;
+        let (number, card) = card.split_once("- ")?;
+        let is_number = !number.is_empty() && number.bytes().all(|digit| digit.is_ascii_digit());
+        is_number.then(|| format!("{before} ({card}"))
+    };
+    short().unwrap_or_else(|| name.to_owned())
+}
+
+/// Whether something belongs to the product of Razer with this number.
+fn is_of(place: &str, product: u16) -> bool {
+    place.to_uppercase().contains(&format!("VID_{RAZER:04X}&PID_{product:04X}"))
 }
 
 fn endpoint(device: &IMMDevice, flow: EDataFlow, model: &HeadsetModel) -> Result<Option<Endpoint>> {
     let properties = unsafe { device.OpenPropertyStore(STGM_READ)? };
     let place = text(&properties, &DEVICE).to_uppercase();
-    if !place.contains(&format!("VID_{RAZER:04X}&PID_{:04X}", model.product)) {
+    if !is_of(&place, model.product) {
         return Ok(None);
     }
     let kind = match flow == eCapture {
@@ -122,8 +173,9 @@ fn id(device: &IMMDevice) -> Result<String> {
 pub struct Volume(IAudioEndpointVolume);
 
 impl Volume {
-    pub fn of(endpoint: &Endpoint) -> Result<Self> {
-        unsafe { device(&endpoint.id)?.Activate(CLSCTX_ALL, None) }.map(Self)
+    /// By the name that Windows has for the device.
+    pub fn of(id: &str) -> Result<Self> {
+        unsafe { device(id)?.Activate(CLSCTX_ALL, None) }.map(Self)
     }
 
     /// The microphone that Windows gives to programs that do not ask for another one.
@@ -155,5 +207,38 @@ impl Volume {
 
     pub fn mute(&self, on: bool) -> Result<()> {
         unsafe { self.0.SetMute(on, std::ptr::null()) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_device_is_found_again_at_another_port() {
+        let place = r"{1}.USB\VID_06cb&PID_1595&MI_00\9&2C49698F&0&0000";
+        assert_eq!(hardware(place), r"USB\VID_06CB&PID_1595&MI_00");
+        assert_eq!(without_number("Headset (2- CX31993+MAX97220 HiFiAudio)"), "Headset (CX31993+MAX97220 HiFiAudio)");
+        assert_eq!(without_number("Speakers (High- End)"), "Speakers (High- End)");
+
+        let part =
+            |id: &str, device: &str, name: &str| Part { name: name.into(), id: id.into(), device: device.into() };
+        let found =
+            |is_microphone, id: &str, device: &str, name: &str| Found { is_microphone, part: part(id, device, name) };
+        let all = [
+            found(false, "a", "X", "Headset"),
+            found(true, "b", "X", "Headset"),
+            found(false, "c", "Y", "Speakers"),
+            found(false, "d", "Y", "Digital"),
+        ];
+        let id = |one: Part, is_microphone| find_part(&one, is_microphone, &all);
+        assert_eq!(id(part("a", "X", "Headset"), false).as_deref(), Some("a"));
+        assert_eq!(id(part("old", "X", "Headset"), true).as_deref(), Some("b"));
+        // Somebody gave it another name in Windows.
+        assert_eq!(id(part("old", "X", "Phones"), false).as_deref(), Some("a"));
+        assert_eq!(id(part("old", "Y", "Digital"), false).as_deref(), Some("d"));
+        // It could be either of them.
+        assert_eq!(id(part("old", "Y", "Phones"), false), None);
+        assert_eq!(id(part("old", "", "Headset"), false), None);
     }
 }

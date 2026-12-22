@@ -7,6 +7,8 @@
 //!   do, and [`host`] does the part of it that needs the PC, with [`macros`], [`keys`] and [`input`].
 //! * [`headset`] looks after a headset: [`dac`] is the box in its cable, [`thx`] the surround sound with the equalizer
 //!   and the microphone, [`audio`] finds its parts in Windows, and [`hear`] plays the microphone in the headphones.
+//! * [`combo`] looks after an output and a microphone of any other devices, with [`sonic`] for the surround sound and
+//!   [`effects`] for the rest.
 //! * [`crew`] is how these parts are told what happens. [`lifecycle`] follows the PC, [`foreground`] the program in
 //!   use, and [`tray`] is the icon next to the clock. What they know is in [`status`].
 //!
@@ -39,9 +41,11 @@ pub mod action;
 pub mod audio;
 pub mod autostart;
 mod bytes;
+pub mod combo;
 pub mod crew;
 pub mod dac;
 pub mod devices;
+pub mod effects;
 pub mod foreground;
 pub mod headset;
 pub mod hear;
@@ -55,7 +59,9 @@ pub mod lifecycle;
 pub mod macros;
 pub mod mouse;
 pub mod razer;
+mod registry;
 pub mod settings;
+pub mod sonic;
 pub mod status;
 pub mod synapse;
 pub mod thx;

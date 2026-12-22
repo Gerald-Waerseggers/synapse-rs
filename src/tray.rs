@@ -100,7 +100,13 @@ fn describe(status: &Status) -> String {
             lines.push(format!("{}{mode}", model.name));
         }
     }
-    if lines.is_empty() { "No Razer device".into() } else { lines.join("\n") }
+    for (id, headset) in &status.headsets {
+        if !HEADSETS.iter().any(|model| model.id == id) {
+            let mode = if headset.mode.is_empty() { "" } else { &format!(": {}", headset.mode) };
+            lines.push(format!("{}{mode}", headset.name));
+        }
+    }
+    if lines.is_empty() { "No device".into() } else { lines.join("\n") }
 }
 
 /// Reacts to what somebody does with the icon.
@@ -116,10 +122,10 @@ pub fn react(window: HWND, lparam: LPARAM, settings: Option<&Path>, status: &Sta
                 settings.mice.entry(id.into()).or_default().profile = name;
             }),
             Some(Choice::HeadsetProfile(id, name)) => change(settings, |settings| {
-                settings.headsets.entry(id.into()).or_default().profile = name;
+                settings.headsets.entry(id).or_default().profile = name;
             }),
             Some(Choice::Surround(id)) => change(settings, |settings| {
-                let headset = settings.headsets.entry(id.into()).or_default();
+                let headset = settings.headsets.entry(id).or_default();
                 for profile in headset.profiles.iter_mut().filter(|profile| profile.name == headset.profile) {
                     profile.surround.on = !profile.surround.on;
                 }
@@ -133,8 +139,8 @@ pub fn react(window: HWND, lparam: LPARAM, settings: Option<&Path>, status: &Sta
 enum Choice {
     Open,
     MouseProfile(&'static str, String),
-    HeadsetProfile(&'static str, String),
-    Surround(&'static str),
+    HeadsetProfile(String, String),
+    Surround(String),
     Quit,
 }
 
@@ -165,16 +171,17 @@ fn menu(window: HWND, path: Option<&Path>, status: &Status) -> Option<Choice> {
                 add(&name, name == mouse.profile, Choice::MouseProfile(model.id, name.clone()));
             }
         }
-        for model in HEADSETS.iter().filter(|model| status.headsets.contains_key(model.id)) {
-            title(menu, model.name);
-            let mut headset = settings.headset(model);
+        for (id, own) in &status.headsets {
+            let model = HEADSETS.iter().find(|model| model.id == id);
+            title(menu, model.map_or(&own.name, |model| model.name));
+            let mut headset = settings.headsets.get(id).cloned().unwrap_or_default();
             for profile in &mut headset.profiles {
                 let name = profile.name().clone();
-                add(&name, name == headset.profile, Choice::HeadsetProfile(model.id, name.clone()));
+                add(&name, name == headset.profile, Choice::HeadsetProfile(id.clone(), name.clone()));
             }
             let is_on = headset.profiles.iter().any(|one| one.name == headset.profile && one.surround.on);
             line(menu);
-            add("Surround sound", is_on, Choice::Surround(model.id));
+            add("Surround sound", is_on, Choice::Surround(id.clone()));
         }
         line(menu);
         add("Quit", false, Choice::Quit);

@@ -7,9 +7,12 @@ use crate::widgets;
 
 const HIGHEST: f32 = HIGHEST_GAIN as f32;
 
+/// The space for a line of text below it.
+const BELOW: f32 = 28.0;
+
 /// Shows it as large as there is space, and returns whether somebody changed it.
 pub fn show(ui: &mut Ui, gains: &mut Bands) -> bool {
-    let size = Vec2::new(ui.available_width(), ui.available_height().clamp(200.0, 460.0));
+    let size = Vec2::new(ui.available_width(), (ui.available_height() - BELOW).clamp(200.0, 460.0));
     let (area, _) = ui.allocate_exact_size(size, Sense::hover());
     let plot = Rect::from_min_max(area.min + Vec2::new(48.0, 14.0), area.max - Vec2::new(10.0, 32.0));
     let width = plot.width() / gains.len() as f32;

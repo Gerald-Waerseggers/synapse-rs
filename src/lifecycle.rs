@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use windows::Win32::Devices::HumanInterfaceDevice::GUID_DEVINTERFACE_HID;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WAIT_OBJECT_0, WPARAM};
+use windows::Win32::Media::Audio::{DEVINTERFACE_AUDIO_CAPTURE, DEVINTERFACE_AUDIO_RENDER};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Power::RegisterSuspendResumeNotification;
 use windows::Win32::System::SystemInformation::GetLocalTime;
@@ -67,13 +68,15 @@ pub fn run(crew: Arc<Crew>, board: Arc<Board>, settings: Option<PathBuf>) -> Res
         WINDOW.store(window.0 as isize, Ordering::SeqCst);
         // PCs with modern standby only announce sleep to windows that ask for it.
         _ = RegisterSuspendResumeNotification(window.into(), DEVICE_NOTIFY_WINDOW_HANDLE);
-        let devices = DEV_BROADCAST_DEVICEINTERFACE_W {
-            dbcc_size: size_of::<DEV_BROADCAST_DEVICEINTERFACE_W>() as u32,
-            dbcc_devicetype: DBT_DEVTYP_DEVICEINTERFACE.0,
-            dbcc_classguid: GUID_DEVINTERFACE_HID,
-            ..Default::default()
-        };
-        _ = RegisterDeviceNotificationW(window.into(), (&raw const devices).cast(), DEVICE_NOTIFY_WINDOW_HANDLE);
+        for kind in [GUID_DEVINTERFACE_HID, DEVINTERFACE_AUDIO_RENDER, DEVINTERFACE_AUDIO_CAPTURE] {
+            let devices = DEV_BROADCAST_DEVICEINTERFACE_W {
+                dbcc_size: size_of::<DEV_BROADCAST_DEVICEINTERFACE_W>() as u32,
+                dbcc_devicetype: DBT_DEVTYP_DEVICEINTERFACE.0,
+                dbcc_classguid: kind,
+                ..Default::default()
+            };
+            _ = RegisterDeviceNotificationW(window.into(), (&raw const devices).cast(), DEVICE_NOTIFY_WINDOW_HANDLE);
+        }
         foreground::watch();
         note_program(foreground::program());
         tray::show(window);

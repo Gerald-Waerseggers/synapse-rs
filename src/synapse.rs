@@ -446,7 +446,7 @@ fn headset(saved: &Json) -> Headset {
         };
         profile
     });
-    Headset { profile, profiles }
+    Headset { profile, parts: None, profiles }
 }
 
 fn gains(list: &Json) -> Option<Bands> {

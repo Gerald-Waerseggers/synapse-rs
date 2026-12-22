@@ -36,6 +36,8 @@ pub struct Mouse {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "kebab-case")]
 pub struct Headset {
+    /// Only for one that somebody put together. The models have theirs in [`crate::devices`].
+    pub name: String,
     pub profile: String,
     pub firmware: String,
     /// The surround mode in use, which may be that of a program.

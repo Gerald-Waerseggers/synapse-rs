@@ -167,7 +167,8 @@ impl Page {
 
         egui::Panel::top("profile").show(ui, |ui| {
             ui.add_space(5.0);
-            if let Some((old, new)) = self.profiles.show(ui, &mut mouse.profiles, &mut mouse.profile) {
+            let usual = MouseProfile::default();
+            if let Some((old, new)) = self.profiles.show(ui, &mut mouse.profiles, &mut mouse.profile, &usual) {
                 let layers = mouse.profiles.iter_mut().flat_map(|one| [&mut one.buttons, &mut one.hypershift]);
                 for action in layers.flat_map(|layer| layer.values_mut()) {
                     if *action == Action::Profile(Switch::To(old.clone())) {

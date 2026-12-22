@@ -21,13 +21,14 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Color32, RichText, Sense, Vec2};
+use synapse_rs::audio::Found;
 use synapse_rs::devices::{HEADSETS, MICE};
 use synapse_rs::lifecycle::Running;
-use synapse_rs::settings::{self, Headset, HeadsetProfile, MouseProfile, Profile, Settings, Trial, current};
+use synapse_rs::settings::{self, Headset, MouseProfile, Parts, Profile, Settings, Trial, current};
 use synapse_rs::status::{self, Status};
-use synapse_rs::{autostart, synapse};
+use synapse_rs::{autostart, sonic, synapse};
 
-use watcher::{Seen, Watcher};
+use watcher::{Combos, Seen, Watcher};
 use widgets::{note, section, warning};
 
 const TITLE: &str = "Synapse-rs Settings";
@@ -55,11 +56,11 @@ fn main() -> eframe::Result {
     eframe::run_native("synapse-rs-settings", options, Box::new(|cc| Ok(Box::new(App::new(&cc.egui_ctx, path)))))
 }
 
-/// The devices go by their numbers in the lists of [`synapse_rs::devices`].
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// The mice go by their numbers in the list of [`synapse_rs::devices`], and the headsets by their names in the settings.
+#[derive(Clone, PartialEq, Eq)]
 enum Tab {
     Mouse(usize),
-    Headset(usize),
+    Headset(String),
     Macros,
     Setup,
 }
@@ -82,6 +83,10 @@ struct App {
     macros: macros::Page,
 
     watcher: Watcher,
+    /// What the watcher knows of the outputs and microphones that somebody put together.
+    combos: Combos,
+    /// The next one of them, on the page "Setup".
+    new_combo: Parts,
     seen: Seen,
     status: Status,
     starts_with_windows: bool,
@@ -118,6 +123,8 @@ impl App {
             headset: headset::Page::new(),
             macros: macros::Page::new(),
             watcher: Watcher::start(ctx.clone()),
+            combos: Combos::new(),
+            new_combo: Parts::default(),
             seen: Seen::default(),
             status: Status::default(),
             starts_with_windows: false,
@@ -158,7 +165,7 @@ impl App {
 
     /// Gives settings to devices that have none yet, so that there is something to change.
     fn complete(&mut self) {
-        for model in MICE.iter().filter(|model| self.seen.connected.contains(&model.id)) {
+        for model in MICE.iter().filter(|model| self.seen.is_connected(model.id)) {
             if self.saved.mice.contains_key(model.id) {
                 continue;
             }
@@ -171,7 +178,7 @@ impl App {
                 None => self.watcher.read_mouse(model.id),
             }
         }
-        for model in HEADSETS.iter().filter(|model| self.seen.connected.contains(&model.id)) {
+        for model in HEADSETS.iter().filter(|model| self.seen.is_connected(model.id)) {
             if !self.saved.headsets.contains_key(model.id) {
                 self.given.push(model.id);
                 self.saved.headsets.insert(model.id.into(), Headset::default());
@@ -213,6 +220,33 @@ impl App {
         if self.message.as_ref().is_some_and(|message| !message.error && message.since.elapsed().as_secs() >= 8) {
             self.message = None;
         }
+    }
+
+    /// Tells the watcher which outputs and microphones to look for.
+    fn follow_combos(&mut self) {
+        let parts = |(id, headset): (&String, &Headset)| Some((id.clone(), headset.parts.clone()?));
+        let combos: Combos = self.edit.headsets.iter().filter_map(parts).collect();
+        if combos != self.combos {
+            self.combos.clone_from(&combos);
+            self.watcher.follow_combos(combos);
+        }
+    }
+
+    /// Makes a page for the output and the microphone that were chosen.
+    fn add_combo(&mut self) {
+        let mut parts = std::mem::take(&mut self.new_combo);
+        let Some(part) = parts.output.as_ref().or(parts.microphone.as_ref()) else { return };
+        // From "Headset (CX31993+MAX97220 HiFiAudio)" only what is in the brackets, because the rest is always similar.
+        let name = part.name.split_once(" (").and_then(|(_, card)| card.strip_suffix(')')).unwrap_or(&part.name);
+        parts.name = name.chars().take(40).collect();
+        let id = id_for(&parts.name, |id| {
+            self.edit.headsets.contains_key(id) || HEADSETS.iter().any(|model| model.id == id)
+        });
+        let is_surround = parts.output.as_ref().is_some_and(|output| sonic::is_on(&output.id));
+        let mut headset = Headset::of(parts);
+        headset.profiles[0].surround.on = is_surround;
+        self.edit.headsets.insert(id.clone(), headset);
+        self.tab = Some(Tab::Headset(id));
     }
 
     /// Lets the running program use unsaved changes.
@@ -273,24 +307,28 @@ impl App {
     }
 
     /// The pages there are now: one for each device that is plugged in or has settings, and two more.
-    fn all_tabs(&self) -> Vec<(Tab, &'static str)> {
-        let is_there = |id: &str| self.seen.connected.contains(&id);
+    fn all_tabs(&self) -> Vec<(Tab, String)> {
         let mice = MICE.iter().enumerate();
-        let mice = mice.filter(|(_, model)| is_there(model.id) || self.edit.mice.contains_key(model.id));
-        let headsets = HEADSETS.iter().enumerate();
-        let headsets = headsets.filter(|(_, model)| is_there(model.id) || self.edit.headsets.contains_key(model.id));
-        let mice = mice.map(|(index, model)| (Tab::Mouse(index), model.name));
-        let headsets = headsets.map(|(index, model)| (Tab::Headset(index), model.name));
-        mice.chain(headsets).chain([(Tab::Macros, "Macros"), (Tab::Setup, "Setup")]).collect()
+        let mice = mice.filter(|(_, model)| self.seen.is_connected(model.id) || self.edit.mice.contains_key(model.id));
+        let headsets = HEADSETS.iter();
+        let headsets = headsets
+            .filter(|model| self.seen.is_connected(model.id) || self.edit.headsets.contains_key(model.id))
+            .map(|model| (Tab::Headset(model.id.into()), model.name.into()));
+        let combos = self.edit.headsets.iter();
+        let combos = combos.filter_map(|(id, one)| Some((Tab::Headset(id.clone()), one.parts.as_ref()?.name.clone())));
+        let more = [(Tab::Macros, "Macros".into()), (Tab::Setup, "Setup".into())];
+        let mice = mice.map(|(index, model)| (Tab::Mouse(index), model.name.into()));
+        mice.chain(headsets).chain(combos).chain(more).collect()
     }
 
-    fn tabs(&mut self, ui: &mut egui::Ui, all: &[(Tab, &str)]) {
+    fn tabs(&mut self, ui: &mut egui::Ui, all: &[(Tab, String)]) {
         ui.add_space(6.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             for (tab, label) in all {
-                let button = egui::Button::selectable(self.tab == Some(*tab), RichText::new(*label).size(15.0));
+                let is_chosen = self.tab.as_ref() == Some(tab);
+                let button = egui::Button::selectable(is_chosen, RichText::new(label).size(15.0));
                 if ui.add(button.min_size(Vec2::new(100.0, 30.0))).clicked() {
-                    self.tab = Some(*tab);
+                    self.tab = Some(tab.clone());
                     self.mouse.rest();
                     self.macros.rest();
                 }
@@ -351,6 +389,42 @@ impl App {
             "Replaces all profiles of the mouse and the headset. The steps of macros stay behind: record them again.",
         );
 
+        section(ui, "Other headsets");
+        note(
+            ui,
+            "Any output and any microphone can be used together, for example a headset at a USB adapter. They get \
+             surround sound, an equalizer, effects and your own voice as well.",
+        );
+        ui.add_space(6.0);
+        let taken = self.combos.values().flat_map(|parts| [&parts.output, &parts.microphone]).flatten();
+        let taken: Vec<String> = taken.map(|part| part.id.clone()).collect();
+        let before = self.new_combo.output.clone();
+        headset::choose_parts(ui, &mut self.new_combo, false, &taken, &self.seen);
+        if let Some(output) = &self.new_combo.output
+            && self.new_combo.output != before
+        {
+            // Mostly the microphone belongs to the same device.
+            let is_its_own = |found: &&Found| found.is_microphone && found.part.device == output.device;
+            let found = self.seen.others.iter().filter(|found| !taken.contains(&found.part.id)).find(is_its_own);
+            self.new_combo.microphone = found.map(|found| found.part.clone());
+        }
+        let is_chosen = self.new_combo.output.is_some() || self.new_combo.microphone.is_some();
+        if ui.add_enabled(is_chosen, egui::Button::new("Add")).clicked() {
+            self.add_combo();
+        }
+        if self.seen.has_effects {
+            ui.add_space(8.0);
+            let button = egui::Button::new("Remove the effects from Windows");
+            let hint = "Removes the equalizer and the effects of these headsets. Windows asks an administrator, and \
+                        all sound stops for a moment.";
+            if ui.add_enabled(!self.seen.is_installing, button).on_hover_text(hint).clicked() {
+                self.watcher.remove_effects();
+            }
+            if !self.seen.effects_problem.is_empty() {
+                warning(ui, &format!("{}.", self.seen.effects_problem));
+            }
+        }
+
         section(ui, "Devices");
         widgets::grid("devices").num_columns(3).show(ui, |ui| {
             let mice = MICE.iter().map(|model| {
@@ -359,9 +433,10 @@ impl App {
             let headsets = HEADSETS.iter().map(|model| {
                 (model.id, model.name, self.status.headsets.get(model.id).map(|status| status.firmware.clone()))
             });
-            for (id, name, firmware) in mice.chain(headsets) {
+            let combos = self.combos.iter().map(|(id, parts)| (id.as_str(), parts.name.as_str(), None));
+            for (id, name, firmware) in mice.chain(headsets).chain(combos) {
                 ui.label(name);
-                ui.weak(if self.seen.connected.contains(&id) { "plugged in" } else { "not plugged in" });
+                ui.weak(if self.seen.is_connected(id) { "plugged in" } else { "not plugged in" });
                 let firmware = firmware.filter(|firmware| !firmware.is_empty());
                 ui.weak(firmware.map(|firmware| format!("firmware {firmware}")).unwrap_or_default());
                 ui.end_row();
@@ -440,16 +515,16 @@ impl App {
     /// The profile on this page, and the settings with that one as it is at first.
     fn with_defaults(&self) -> Option<(String, Settings)> {
         let mut edit = self.edit.clone();
-        let name = match self.tab? {
+        let name = match self.tab.as_ref()? {
             Tab::Mouse(index) => {
-                let mouse = edit.mice.get_mut(MICE[index].id)?;
+                let mouse = edit.mice.get_mut(MICE[*index].id)?;
                 let profile = current(&mouse.profiles, &mouse.profile, "");
-                reset::<MouseProfile>(mouse.profiles.get_mut(profile)?)
+                reset(mouse.profiles.get_mut(profile)?, MouseProfile::default())
             }
-            Tab::Headset(index) => {
-                let headset = edit.headsets.get_mut(HEADSETS[index].id)?;
-                let profile = current(&headset.profiles, &headset.profile, "");
-                reset::<HeadsetProfile>(headset.profiles.get_mut(profile)?)
+            Tab::Headset(id) => {
+                let headset = edit.headsets.get_mut(id)?;
+                let (profile, usual) = (current(&headset.profiles, &headset.profile, ""), headset.usual_profile());
+                reset(headset.profiles.get_mut(profile)?, usual)
             }
             Tab::Macros | Tab::Setup => return None,
         };
@@ -467,9 +542,18 @@ fn to_write(edit: &Settings, saved: &Settings, given: &[&str]) -> Settings {
     settings
 }
 
-/// Keeps only the name of a profile and its programs.
-fn reset<P: Profile>(profile: &mut P) -> String {
-    let mut before = std::mem::take(profile);
+/// A name for the settings file with small letters, digits and dashes, which is not taken yet.
+fn id_for(name: &str, is_taken: impl Fn(&str) -> bool) -> String {
+    let name = name.to_lowercase();
+    let words = name.split(|letter: char| !letter.is_ascii_alphanumeric()).filter(|word| !word.is_empty());
+    let id = words.collect::<Vec<_>>().join("-");
+    let id = if id.is_empty() { "headset".into() } else { id };
+    widgets::free_name(&id, |id| is_taken(&id.replace(' ', "-"))).replace(' ', "-")
+}
+
+/// Makes a profile a usual one, but keeps its name and its programs.
+fn reset<P: Profile>(profile: &mut P, usual: P) -> String {
+    let mut before = std::mem::replace(profile, usual);
     let name = before.name().clone();
     profile.name().clone_from(&name);
     *profile.programs_mut() = before.programs().to_vec();
@@ -498,10 +582,13 @@ impl eframe::App for App {
         if ui.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::S)) && self.unsaved() {
             self.apply();
         }
+        self.follow_combos();
         let tabs = self.all_tabs();
+        // The page of a headset goes with it.
+        self.tab.take_if(|tab| !tabs.iter().any(|(other, _)| other == tab));
         // The first device is there a moment after the window.
         if self.tab.is_none() && !self.seen.connected.is_empty() {
-            self.tab = tabs.first().map(|(tab, _)| *tab);
+            self.tab = tabs.first().map(|(tab, _)| tab.clone());
         }
 
         egui::Panel::top("tabs").show(ui, |ui| self.tabs(ui, &tabs));
@@ -510,17 +597,16 @@ impl eframe::App for App {
             self.actions(ui);
             ui.add_space(6.0);
         });
-        match self.tab {
+        match self.tab.clone() {
             Some(Tab::Mouse(index)) => {
                 let model = &MICE[index];
                 let status = self.status.mice.get(model.id);
-                let is_connected = self.seen.connected.contains(&model.id);
+                let is_connected = self.seen.is_connected(model.id);
                 self.mouse.show(ui, model, &mut self.edit, status, is_connected);
             }
-            Some(Tab::Headset(index)) => {
-                let model = &HEADSETS[index];
-                let status = self.status.headsets.get(model.id);
-                self.headset.show(ui, model, &mut self.edit, status, &self.watcher, &self.seen);
+            Some(Tab::Headset(id)) => {
+                let status = self.status.headsets.get(&id);
+                self.headset.show(ui, &id, &mut self.edit, status, &self.watcher, &self.seen);
             }
             Some(Tab::Macros) => self.macros.show(ui, &mut self.edit),
             Some(Tab::Setup) => {
@@ -533,7 +619,9 @@ impl eframe::App for App {
             }
             None => {
                 _ = egui::CentralPanel::default().show(ui, |ui| {
-                    ui.centered_and_justified(|ui| ui.weak("No device is plugged in that this program knows."));
+                    ui.centered_and_justified(|ui| {
+                        ui.weak("No device is plugged in that this program knows. \"Setup\" can add others.")
+                    });
                 })
             }
         }
@@ -544,6 +632,14 @@ impl eframe::App for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn headsets_get_short_names_in_the_file() {
+        let taken = |id: &str| ["cx31993-max97220-hifiaudio", "headset"].contains(&id);
+        assert_eq!(id_for("CX31993+MAX97220 HiFiAudio", taken), "cx31993-max97220-hifiaudio-2");
+        assert_eq!(id_for("Größe", taken), "gr-e");
+        assert_eq!(id_for("耳机", taken), "headset-2");
+    }
 
     #[test]
     fn a_device_that_nobody_changed_is_not_written() {

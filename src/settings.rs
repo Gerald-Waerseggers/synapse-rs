@@ -30,7 +30,7 @@ use crate::{Result, synapse};
 pub struct Settings {
     /// By the name of the model in [`devices::MICE`].
     pub mice: BTreeMap<String, Mouse>,
-    /// By the name of the model in [`devices::HEADSETS`].
+    /// By the name of the model in [`devices::HEADSETS`]. Those with [`Parts`] have a name of their own.
     pub headsets: BTreeMap<String, Headset>,
     pub macros: Vec<Macro>,
 }
@@ -155,7 +155,52 @@ impl Lift {
 #[serde(default, rename_all = "kebab-case")]
 pub struct Headset {
     pub profile: String,
+    /// What it consists of, if it is not one of the models.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parts: Option<Parts>,
     pub profiles: Vec<HeadsetProfile>,
+}
+
+/// An output and a microphone of any devices, which are used together.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Parts {
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output: Option<Part>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub microphone: Option<Part>,
+}
+
+/// An output or a microphone.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Part {
+    pub name: String,
+    /// What Windows calls it. That changes when it is plugged in somewhere else.
+    pub id: String,
+    /// The device that it belongs to, such as `USB\VID_06CB&PID_1595&MI_00`. That stays.
+    pub device: String,
+}
+
+impl Headset {
+    /// One that somebody put together. At first it sounds as it did before.
+    pub fn of(parts: Parts) -> Self {
+        Self { profile: FIRST.into(), parts: Some(parts), profiles: vec![HeadsetProfile::plain()] }
+    }
+
+    /// What a new profile is like.
+    pub fn usual_profile(&self) -> HeadsetProfile {
+        if self.parts.is_some() { HeadsetProfile::plain() } else { HeadsetProfile::default() }
+    }
+}
+
+impl HeadsetProfile {
+    /// Changes nothing.
+    fn plain() -> Self {
+        let sound = Sound { equalizer: SoundEqualizer::Flat, ..Default::default() };
+        Self { surround: Surround { on: false, ..Default::default() }, sound, ..Default::default() }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -244,6 +289,12 @@ choices! {
 }
 
 impl Sound {
+    /// Whether it leaves everything as it is.
+    pub fn is_plain(&self) -> bool {
+        let levels = [self.bass_boost, self.normalization, self.voice_clarity];
+        self.gains().unwrap_or_default() == [0; 10] && !levels.iter().any(|level| level.on)
+    }
+
     /// What the equalizer is to be set to, unless that is up to the mode.
     pub fn gains(&self) -> Option<Bands> {
         Some(match self.equalizer {
@@ -288,6 +339,12 @@ choices! {
 }
 
 impl Microphone {
+    /// Whether it leaves everything as it is.
+    pub fn is_plain(&self) -> bool {
+        let levels = [self.noise_reduction, self.clarity, self.normalization];
+        self.gains() == [0; 10] && !self.gate && !levels.iter().any(|level| level.on)
+    }
+
     pub fn gains(&self) -> Bands {
         match self.equalizer {
             VoiceEqualizer::Flat => [0; 10],
@@ -322,7 +379,7 @@ impl Default for MouseProfile {
 
 impl Default for Headset {
     fn default() -> Self {
-        Self { profile: FIRST.into(), profiles: vec![HeadsetProfile::default()] }
+        Self { profile: FIRST.into(), parts: None, profiles: vec![HeadsetProfile::default()] }
     }
 }
 
@@ -428,7 +485,7 @@ impl Settings {
         }
         for headset in self.headsets.values_mut() {
             if headset.profiles.is_empty() {
-                headset.profiles.push(HeadsetProfile::default());
+                headset.profiles.push(headset.usual_profile());
             }
             for profile in &mut headset.profiles {
                 let (sound, microphone) = (&mut profile.sound, &mut profile.microphone);
@@ -457,7 +514,11 @@ impl Settings {
                 }
             }
         }
-        Ok(())
+        let is_known = |id: &String| devices::HEADSETS.iter().any(|model| model.id == id);
+        match self.headsets.iter().find(|(id, headset)| headset.parts.is_some() && is_known(id)) {
+            Some((id, _)) => Err(format!("\"{id}\" is a headset that needs no parts")),
+            None => Ok(()),
+        }
     }
 
     pub fn from_toml(text: &str) -> Result<Self> {
